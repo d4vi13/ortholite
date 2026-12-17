@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrthoLite</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="../icons/icon-48.svg" alt="" class="logo" />
+      <div>
+        <h1>OrthoLite</h1>
+        <p class="subtitle">Orthography &amp; light wording · no content generation</p>
+      </div>
+    </div>
+    <span id="usagePill" class="pill" title="Gemini API calls made today">0 today</span>
+  </header>
+
+  <main class="content">
+    <section class="field">
+      <div class="label-row">
+        <label for="apiKey">Gemini API Key</label>
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="help-link">
+          Get key in AI Studio ↗
+        </a>
+      </div>
+      <div class="input-row">
+        <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+        <button id="toggleKey" type="button" class="btn-secondary" title="Show or hide key">Show</button>
+      </div>
+      <p class="hint">Stored locally in Firefox. Sent directly to Google's Gemini API only.</p>
+    </section>
+
+    <section class="field">
+      <div class="label-row">
+        <label for="model">Model</label>
+        <button id="loadModelsBtn" type="button" class="link-btn">Test key &amp; load models</button>
+      </div>
+      <input id="model" type="text" list="modelPresets" placeholder="gemini-flash-lite-latest" spellcheck="false" />
+      <datalist id="modelPresets">
+        <option value="gemini-flash-lite-latest">Fastest &amp; highest quota (recommended)</option>
+        <option value="gemini-flash-latest">Standard Flash (slightly richer wording)</option>
+      </datalist>
+      <div id="statusMsg" class="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="field">
+      <div class="label-row">
+        <label for="wordingLevel">Wording aggressiveness</label>
+        <span id="wordingLevelLabel" class="level-badge">Balanced</span>
+      </div>
+      <input id="wordingLevel" type="range" min="0" max="3" step="1" value="2" />
+      <div class="range-ticks" aria-hidden="true">
+        <span>Off</span>
+        <span>Light</span>
+        <span>Balanced</span>
+        <span>Proactive</span>
+      </div>
+      <p id="wordingLevelDesc" class="hint">Actively suggests clearer, more natural wording alongside orthography.</p>
+    </section>
+
+    <section class="field">
+      <div class="label-row">
+        <label for="customInstructions">Custom instructions <span class="muted">(optional)</span></label>
+        <span id="customCharCount" class="muted">0/600</span>
+      </div>
+      <textarea
+        id="customInstructions"
+        rows="3"
+        maxlength="600"
+        placeholder="e.g. Keep a casual, direct tone; help non-native English phrasing sound natural; prefer concise wording."
+      ></textarea>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="toggle-group">
+      <label class="toggle-row">
+        <span>
+          <strong>Auto-check after typing pauses</strong>
+          <small>Subtle badge &amp; underlines without interrupting</small>
+        </span>
+        <input id="autoCheck" type="checkbox" />
+      </label>
+
+      <div id="debounceRow" class="slider-row">
+        <div class="label-row">
+          <label for="debounceMs">Pause delay</label>
+          <span id="debounceLabel" class="muted">1.5s</span>
+        </div>
+        <input id="debounceMs" type="range" min="800" max="3000" step="100" value="1500" />
+      </div>
+
+      <label id="siteToggleRow" class="toggle-row" hidden>
+        <span>
+          <strong>Enabled on <span id="currentSite"></span></strong>
+          <small>Turn off for noisy sites or web IDEs</small>
+        </span>
+        <input id="siteEnabled" type="checkbox" checked />
+      </label>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span class="shortcut-hint">Trigger: <kbd>Alt+G</kbd> or right-click</span>
+    <button id="saveBtn" type="button" class="btn-primary">Save</button>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

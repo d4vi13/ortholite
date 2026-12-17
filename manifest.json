@@ -1,0 +1,59 @@
+{
+  "manifest_version": 3,
+  "name": "OrthoLite",
+  "version": "1.3.0",
+  "description": "Lightweight orthography and wording suggestions powered by your own Google Gemini API key — never generates content.",
+  "icons": {
+    "48": "icons/icon-48.svg",
+    "96": "icons/icon-96.svg"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ortholite@local.extension",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "src/background.js"
+    ]
+  },
+  "action": {
+    "default_title": "OrthoLite",
+    "default_popup": "src/popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.svg",
+      "96": "icons/icon-96.svg"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "src/matcher.js",
+        "src/content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "commands": {
+    "check-focused-field": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "Check the currently focused text field with OrthoLite"
+    }
+  }
+}
