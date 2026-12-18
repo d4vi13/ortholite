@@ -76,7 +76,7 @@ function looksLikeLatex(text) {
   );
 }
 
-function buildSystemInstruction(wordingLevel, customInstructions, isLatex) {
+function buildSystemInstruction(wordingLevel, customInstructions, isLatex, isSelectionFocus) {
   const wordingRules = {
     0: `- Do NOT emit "wording" suggestions. ONLY report clear "orthography" errors.`,
     1: `- "wording" (LIGHT): Only suggest wording changes for clearly awkward, broken, or confusing phrasing. Keep edits minimal and skip sentences that already read okay.`,
@@ -111,6 +111,19 @@ function buildSystemInstruction(wordingLevel, customInstructions, isLatex) {
     wordingRules[wordingLevel] || wordingRules[2]
   ];
 
+  if (isSelectionFocus) {
+    lines.push(
+      "",
+      "FOCUS SELECTION RULES:",
+      "- The user highlighted a specific section inside <TARGET>.",
+      "- Optional <CONTEXT_BEFORE> and <CONTEXT_AFTER> are provided ONLY as read-only surrounding context (for tense, pronouns, grammar agreement, tone, and flow).",
+      "- ONLY emit suggestions for text inside <TARGET>. NEVER suggest edits for text in <CONTEXT_BEFORE> or <CONTEXT_AFTER>.",
+      "- `original` MUST be an exact, verbatim substring of <TARGET>.",
+      "- `context` MUST be an exact, verbatim snippet from <TARGET> containing `original`.",
+      "- Ensure every replacement inside <TARGET> reads seamlessly with <CONTEXT_BEFORE> and <CONTEXT_AFTER>."
+    );
+  }
+
   if (isLatex) {
     lines.push(
       "",
@@ -133,19 +146,40 @@ function buildSystemInstruction(wordingLevel, customInstructions, isLatex) {
   return lines.join("\n");
 }
 
-function buildRequestBody(text, wordingLevel, customInstructions, isLatex) {
+function buildRequestBody(text, wordingLevel, customInstructions, isLatex, selectionContext) {
   const allowedKinds = wordingLevel > 0 ? ["orthography", "wording"] : ["orthography"];
   const tempByLevel = [0.1, 0.15, 0.25, 0.35];
+  const ctxBefore = typeof selectionContext?.contextBefore === "string" ? selectionContext.contextBefore : "";
+  const ctxAfter = typeof selectionContext?.contextAfter === "string" ? selectionContext.contextAfter : "";
+  const isSelectionFocus = Boolean(selectionContext?.mode === "selection" || ctxBefore || ctxAfter);
+
+  let userPrompt;
+  if (isSelectionFocus) {
+    const sections = [
+      "Review ONLY the highlighted text inside <TARGET> without changing its content or adding new ideas. Use any surrounding context only to understand grammar, tone, and flow. Return JSON matching the schema."
+    ];
+    if (ctxBefore) {
+      sections.push(`<CONTEXT_BEFORE>\n${ctxBefore}\n</CONTEXT_BEFORE>`);
+    }
+    sections.push(`<TARGET>\n${text}\n</TARGET>`);
+    if (ctxAfter) {
+      sections.push(`<CONTEXT_AFTER>\n${ctxAfter}\n</CONTEXT_AFTER>`);
+    }
+    userPrompt = sections.join("\n\n");
+  } else {
+    userPrompt = `Review the following user text without changing its content or adding new ideas. Return JSON matching the schema.\n\n<TEXT>\n${text}\n</TEXT>`;
+  }
+
   return {
     systemInstruction: {
-      parts: [{ text: buildSystemInstruction(wordingLevel, customInstructions, isLatex) }]
+      parts: [{ text: buildSystemInstruction(wordingLevel, customInstructions, isLatex, isSelectionFocus) }]
     },
     contents: [
       {
         role: "user",
         parts: [
           {
-            text: `Review the following user text without changing its content or adding new ideas. Return JSON matching the schema.\n\n<TEXT>\n${text}\n</TEXT>`
+            text: userPrompt
           }
         ]
       }
@@ -245,7 +279,7 @@ function formatApiError(status, payloadText) {
   return detail ? `Gemini API error (${status}): ${detail}` : `Gemini API error (${status}).`;
 }
 
-async function checkTextWithGemini(text) {
+async function checkTextWithGemini(text, selectionContext = null) {
   const settings = await getSettings();
   const apiKey = (settings.apiKey || "").trim();
   if (!apiKey) {
@@ -258,12 +292,25 @@ async function checkTextWithGemini(text) {
   }
 
   const boundedText = text.length > MAX_TEXT_LENGTH ? text.slice(0, MAX_TEXT_LENGTH) : text;
+  const MAX_CONTEXT_LENGTH = 1200;
+  const rawBefore = typeof selectionContext?.contextBefore === "string" ? selectionContext.contextBefore : "";
+  const rawAfter = typeof selectionContext?.contextAfter === "string" ? selectionContext.contextAfter : "";
+  const contextBefore = rawBefore.length > MAX_CONTEXT_LENGTH ? rawBefore.slice(-MAX_CONTEXT_LENGTH) : rawBefore;
+  const contextAfter = rawAfter.length > MAX_CONTEXT_LENGTH ? rawAfter.slice(0, MAX_CONTEXT_LENGTH) : rawAfter;
+  const mode = selectionContext?.mode === "selection" ? "selection" : "full";
+  const normalizedContext =
+    mode === "selection" || contextBefore || contextAfter
+      ? { mode: "selection", contextBefore, contextAfter }
+      : null;
+
   const model = (settings.model || DEFAULT_SETTINGS.model).trim().replace(/^models\//, "");
   const wordingLevel = settings.wordingLevel;
   const customInstructions = (settings.customInstructions || "").trim().slice(0, 600);
   const includeWording = wordingLevel > 0;
-  const isLatex = looksLikeLatex(boundedText);
-  const cacheKey = `${model}|${wordingLevel}|${isLatex ? 1 : 0}|${customInstructions}|${boundedText}`;
+  const isLatex = looksLikeLatex(
+    normalizedContext ? `${contextBefore}\n${boundedText}\n${contextAfter}` : boundedText
+  );
+  const cacheKey = `${model}|${wordingLevel}|${isLatex ? 1 : 0}|${customInstructions}|${normalizedContext ? "sel" : "full"}|${contextBefore}|${boundedText}|${contextAfter}`;
 
   const cached = getCache(cacheKey);
   if (cached) {
@@ -271,7 +318,7 @@ async function checkTextWithGemini(text) {
   }
 
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
-  const body = buildRequestBody(boundedText, wordingLevel, customInstructions, isLatex);
+  const body = buildRequestBody(boundedText, wordingLevel, customInstructions, isLatex, normalizedContext);
 
   let response;
   try {
@@ -438,7 +485,11 @@ ext.runtime.onMessage.addListener((message) => {
 
   switch (message.type) {
     case "CHECK_TEXT":
-      return checkTextWithGemini(message.text);
+      return checkTextWithGemini(message.text, {
+        mode: message.mode,
+        contextBefore: message.contextBefore,
+        contextAfter: message.contextAfter
+      });
 
     case "LIST_MODELS":
       return listAvailableModels(message.apiKey);

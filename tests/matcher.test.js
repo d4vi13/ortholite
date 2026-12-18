@@ -184,3 +184,44 @@ test("extractCheckWindow checks selection when highlighted, or centers around cu
   assert.equal(resolved.length, 1);
   assert.equal(doc.slice(resolved[0].start, resolved[0].end), "teh");
 });
+
+test("extractCheckWindow includes surrounding context for selections and strictly scopes resolved edits", () => {
+  const doc =
+    "Introductory paragraph with teh earlier typo.\n" +
+    "The highlighted sentence has teh target typo right here.\n" +
+    "Concluding paragraph with teh trailing typo.";
+  const selStart = doc.indexOf("The highlighted");
+  const selEnd = selStart + "The highlighted sentence has teh target typo right here.".length;
+
+  const selWin = Matcher.extractCheckWindow(doc, {
+    selectionStart: selStart,
+    selectionEnd: selEnd,
+    maxLength: 500,
+    contextChars: 200
+  });
+
+  assert.equal(selWin.mode, "selection");
+  assert.equal(selWin.text, "The highlighted sentence has teh target typo right here.");
+  assert.equal(selWin.offset, selStart);
+  assert.equal(selWin.end, selEnd);
+  assert.ok(selWin.contextBefore.includes("Introductory paragraph"));
+  assert.ok(selWin.contextAfter.includes("Concluding paragraph"));
+
+  // Even if the model returns a suggestion for surrounding context, only in-selection edits resolve
+  const resolved = Matcher.resolveSuggestionsInWindow(doc, selWin, [
+    { original: "teh", replacement: "the", kind: "orthography", reason: "Typo", context: "has teh target" },
+    { original: "earlier", replacement: "previous", kind: "wording", reason: "Wording", context: "teh earlier typo" },
+    { original: "trailing", replacement: "final", kind: "wording", reason: "Wording", context: "teh trailing typo" }
+  ]);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].start, doc.indexOf("teh target"));
+  assert.ok(resolved[0].start >= selStart && resolved[0].end <= selEnd);
+});
+
+test("shouldAutoCheckText allows short highlighted selections while still skipping URLs and numbers", () => {
+  assert.equal(Matcher.shouldAutoCheckText("orthografy"), false);
+  assert.equal(Matcher.shouldAutoCheckText("orthografy", { isSelection: true }), true);
+  assert.equal(Matcher.shouldAutoCheckText("hi!", { isSelection: true }), false);
+  assert.equal(Matcher.shouldAutoCheckText("https://example.com", { isSelection: true }), false);
+  assert.equal(Matcher.shouldAutoCheckText("123456", { isSelection: true }), false);
+});

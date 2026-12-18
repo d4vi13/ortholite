@@ -178,14 +178,16 @@
 
   /**
    * Heuristic to skip auto-checking trivial or non-prose inputs (URLs, paths, pure numbers).
+   * When `options.isSelection` is true, allows shorter highlighted phrases/words (>= 4 chars).
    */
-  function shouldAutoCheckText(text) {
+  function shouldAutoCheckText(text, options = {}) {
     if (typeof text !== "string") return false;
     const trimmed = text.trim();
-    if (trimmed.length < 12) return false;
-    // Must contain at least two word-like tokens with letters
+    const isSelection = Boolean(options && options.isSelection);
+    if (trimmed.length < (isSelection ? 4 : 12)) return false;
+    // Must contain word-like tokens with letters
     const words = trimmed.match(/[\p{L}]{2,}/gu);
-    if (!words || words.length < 2) return false;
+    if (!words || words.length < (isSelection ? 1 : 2)) return false;
     // Skip pure URLs
     if (/^https?:\/\/\S+$/i.test(trimmed)) return false;
     // Skip obvious JSON blobs
@@ -261,30 +263,59 @@
 
   /**
    * Choose the text slice to send to Gemini:
-   * - If user highlighted a selection (>= 4 chars), check that exact selection.
+   * - If user highlighted a selection (>= 4 chars), check that exact selection
+   *   and include up to `contextChars` of surrounding context before/after it.
    * - If full text fits within maxLength, check the entire text.
    * - Otherwise, take a maxLength window centered around the cursor (snapped to line breaks).
    */
   function extractCheckWindow(text, options = {}) {
     if (typeof text !== "string") {
-      return { text: "", offset: 0, mode: "full", truncated: false };
+      return { text: "", offset: 0, end: 0, mode: "full", truncated: false, contextBefore: "", contextAfter: "" };
     }
     const maxLength = Number(options.maxLength) || 12000;
+    const contextChars = typeof options.contextChars === "number" ? Math.max(0, options.contextChars) : 600;
     const selStart = typeof options.selectionStart === "number" ? options.selectionStart : -1;
     const selEnd = typeof options.selectionEnd === "number" ? options.selectionEnd : -1;
 
     if (selStart >= 0 && selEnd > selStart && selEnd - selStart >= 4) {
       const end = Math.min(text.length, selEnd, selStart + maxLength);
+      let ctxBeforeStart = Math.max(0, selStart - contextChars);
+      if (ctxBeforeStart > 0) {
+        const snapNl = text.indexOf("\n", ctxBeforeStart);
+        if (snapNl !== -1 && snapNl < selStart && snapNl - ctxBeforeStart < 120) {
+          ctxBeforeStart = snapNl + 1;
+        } else {
+          const snapWs = text.indexOf(" ", ctxBeforeStart);
+          if (snapWs !== -1 && snapWs < selStart && snapWs - ctxBeforeStart < 40) {
+            ctxBeforeStart = snapWs + 1;
+          }
+        }
+      }
+      let ctxAfterEnd = Math.min(text.length, end + contextChars);
+      if (ctxAfterEnd < text.length) {
+        const snapNl = text.lastIndexOf("\n", ctxAfterEnd);
+        if (snapNl > end && ctxAfterEnd - snapNl < 120) {
+          ctxAfterEnd = snapNl;
+        } else {
+          const snapWs = text.lastIndexOf(" ", ctxAfterEnd);
+          if (snapWs > end && ctxAfterEnd - snapWs < 40) {
+            ctxAfterEnd = snapWs;
+          }
+        }
+      }
       return {
         text: text.slice(selStart, end),
         offset: selStart,
+        end,
         mode: "selection",
-        truncated: selEnd - selStart > maxLength
+        truncated: selEnd - selStart > maxLength,
+        contextBefore: text.slice(ctxBeforeStart, selStart),
+        contextAfter: text.slice(end, ctxAfterEnd)
       };
     }
 
     if (text.length <= maxLength) {
-      return { text, offset: 0, mode: "full", truncated: false };
+      return { text, offset: 0, end: text.length, mode: "full", truncated: false, contextBefore: "", contextAfter: "" };
     }
 
     const caret = selStart >= 0 ? Math.min(text.length, selStart) : 0;
@@ -307,8 +338,11 @@
     return {
       text: text.slice(start, end),
       offset: start,
+      end,
       mode: "window",
-      truncated: true
+      truncated: true,
+      contextBefore: "",
+      contextAfter: ""
     };
   }
 

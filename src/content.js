@@ -25,6 +25,7 @@
     ".CodeMirror, .cm-editor, .monaco-editor, .ace_editor, .xterm, [data-gramm='false']";
 
   const MAX_WINDOW_CHARS = 12000;
+  const SELECTION_CONTEXT_CHARS = 600;
 
   function isOverleafSite() {
     return (
@@ -94,10 +95,14 @@
         suggestions: [],
         dismissed: new Set(),
         lastCheckedText: null,
+        lastCheckKey: null,
+        lastWindow: null,
         debounceTimer: null,
+        selectionTimer: null,
         requestSeq: 0,
         truncated: false,
         windowMode: "full",
+        hasContext: false,
         checkedChars: 0,
         manuallyEnabled: false
       };
@@ -253,6 +258,23 @@
     return { selectionStart: -1, selectionEnd: -1 };
   }
 
+  function getActiveSelection(el, ceData) {
+    if (!el) return null;
+    const data = ceData || (el.isContentEditable ? readContentEditable(el) : null);
+    const fullText = isTextControl(el) ? el.value || "" : data ? data.text : "";
+    const sel = getSelectionOffsets(el, data ? data.segments : null);
+    if (sel.selectionStart < 0 || sel.selectionEnd <= sel.selectionStart) return null;
+    if (sel.selectionEnd - sel.selectionStart < 4) return null;
+    const selectedText = fullText.slice(sel.selectionStart, sel.selectionEnd);
+    if (selectedText.trim().length < 4) return null;
+    return {
+      selectionStart: sel.selectionStart,
+      selectionEnd: sel.selectionEnd,
+      text: selectedText,
+      fullText
+    };
+  }
+
   function replaceRangeInTextControl(el, start, end, replacement) {
     const before = el.value;
     if (start < 0 || end > before.length || start > end) return false;
@@ -378,11 +400,20 @@
     closeHoverCard(true);
     const st = getFieldState(el);
     const updatedText = readFieldText(el);
-    st.lastCheckedText = updatedText;
+    const delta = target.replacement.length - (target.end - target.start);
     st.rawSuggestions = st.rawSuggestions.filter(
       (s) => Matcher.suggestionKey(s) !== target.key
     );
-    st.suggestions = Matcher.resolveSuggestions(updatedText, st.rawSuggestions, st.dismissed);
+    if (st.lastWindow && st.lastWindow.mode === "selection") {
+      const nextEnd = Math.max(st.lastWindow.offset, (st.lastWindow.end || st.lastWindow.offset) + delta);
+      const nextSlice = updatedText.slice(st.lastWindow.offset, nextEnd);
+      st.lastWindow = { ...st.lastWindow, end: nextEnd, text: nextSlice };
+      st.lastCheckedText = nextSlice;
+      st.suggestions = Matcher.resolveSuggestionsInWindow(updatedText, st.lastWindow, st.rawSuggestions, st.dismissed);
+    } else {
+      st.lastCheckedText = updatedText;
+      st.suggestions = Matcher.resolveSuggestions(updatedText, st.rawSuggestions, st.dismissed);
+    }
     if (st.suggestions.length === 0) {
       popoverOpen = false;
     }
@@ -397,6 +428,7 @@
       .sort((a, b) => b.start - a.start);
     if (orthoList.length === 0) return;
 
+    const beforeFullText = readFieldText(el);
     closeHoverCard(true);
     for (const sug of orthoList) {
       const currentText = readFieldText(el);
@@ -409,9 +441,18 @@
     }
 
     const updatedText = readFieldText(el);
-    st.lastCheckedText = updatedText;
+    const totalDelta = updatedText.length - beforeFullText.length;
     st.rawSuggestions = st.rawSuggestions.filter((s) => s.kind !== "orthography");
-    st.suggestions = Matcher.resolveSuggestions(updatedText, st.rawSuggestions, st.dismissed);
+    if (st.lastWindow && st.lastWindow.mode === "selection") {
+      const nextEnd = Math.max(st.lastWindow.offset, (st.lastWindow.end || st.lastWindow.offset) + totalDelta);
+      const nextSlice = updatedText.slice(st.lastWindow.offset, nextEnd);
+      st.lastWindow = { ...st.lastWindow, end: nextEnd, text: nextSlice };
+      st.lastCheckedText = nextSlice;
+      st.suggestions = Matcher.resolveSuggestionsInWindow(updatedText, st.lastWindow, st.rawSuggestions, st.dismissed);
+    } else {
+      st.lastCheckedText = updatedText;
+      st.suggestions = Matcher.resolveSuggestions(updatedText, st.rawSuggestions, st.dismissed);
+    }
     if (st.suggestions.length === 0) {
       popoverOpen = false;
     }
@@ -429,7 +470,7 @@
     renderUI();
   }
 
-  async function runCheck(el, { force = false, openAfter = false } = {}) {
+  async function runCheck(el, { force = false, openAfter = false, useSelection = false } = {}) {
     if (!el) return;
     const st = getFieldState(el);
     if (force) st.manuallyEnabled = true;
@@ -437,25 +478,34 @@
       clearTimeout(st.debounceTimer);
       st.debounceTimer = null;
     }
+    if (st.selectionTimer) {
+      clearTimeout(st.selectionTimer);
+      st.selectionTimer = null;
+    }
 
     const ceData = el.isContentEditable ? readContentEditable(el) : null;
     const fullText = isTextControl(el) ? el.value || "" : ceData ? ceData.text : "";
     const sel = getSelectionOffsets(el, ceData ? ceData.segments : null);
+    const allowSelection = Boolean(force || useSelection);
 
-    // On manual trigger, check highlighted selection if user selected >= 4 chars;
-    // on auto-check, check full field (or cursor-centered window if > MAX_WINDOW_CHARS).
+    // On manual trigger or mouse-highlight focus, check highlighted selection (>= 4 chars)
+    // with surrounding context; on typing auto-check, check full field (or cursor window).
     const win = Matcher.extractCheckWindow(fullText, {
       selectionStart: sel.selectionStart,
-      selectionEnd: force ? sel.selectionEnd : sel.selectionStart,
-      maxLength: MAX_WINDOW_CHARS
+      selectionEnd: allowSelection ? sel.selectionEnd : sel.selectionStart,
+      maxLength: MAX_WINDOW_CHARS,
+      contextChars: SELECTION_CONTEXT_CHARS
     });
     const textToSend = win.text;
+    const checkKey = `${win.mode}|${win.offset}|${textToSend}|${win.contextBefore || ""}|${win.contextAfter || ""}`;
 
-    if (!force && !Matcher.shouldAutoCheckText(textToSend)) {
-      st.status = "idle";
-      st.error = "";
-      st.suggestions = [];
-      renderUI();
+    if (!force && !Matcher.shouldAutoCheckText(textToSend, { isSelection: win.mode === "selection" })) {
+      if (win.mode !== "selection") {
+        st.status = "idle";
+        st.error = "";
+        st.suggestions = [];
+        renderUI();
+      }
       return;
     }
 
@@ -465,14 +515,17 @@
       st.rawSuggestions = [];
       st.suggestions = [];
       st.lastCheckedText = textToSend;
+      st.lastCheckKey = checkKey;
+      st.lastWindow = win;
       st.windowMode = win.mode;
+      st.hasContext = Boolean(win.contextBefore || win.contextAfter);
       st.checkedChars = textToSend.length;
       if (openAfter) popoverOpen = true;
       renderUI();
       return;
     }
 
-    if (!force && st.lastCheckedText === textToSend && st.status === "ready") {
+    if (!force && st.lastCheckKey === checkKey && st.status === "ready") {
       if (openAfter) popoverOpen = true;
       renderUI();
       return;
@@ -485,7 +538,13 @@
 
     let resp;
     try {
-      resp = await ext.runtime.sendMessage({ type: "CHECK_TEXT", text: textToSend });
+      resp = await ext.runtime.sendMessage({
+        type: "CHECK_TEXT",
+        text: textToSend,
+        mode: win.mode,
+        contextBefore: win.contextBefore || "",
+        contextAfter: win.contextAfter || ""
+      });
     } catch (err) {
       if (seq !== st.requestSeq) return;
       st.status = "error";
@@ -498,7 +557,10 @@
     if (seq !== st.requestSeq) return;
     const latestFullText = readFieldText(el);
     if (latestFullText !== fullText) {
-      const stillValid = Matcher.resolveSuggestions(latestFullText, resp?.suggestions || [], st.dismissed);
+      const stillValid =
+        win.mode === "selection"
+          ? Matcher.resolveSuggestionsInWindow(latestFullText, win, resp?.suggestions || [], st.dismissed)
+          : Matcher.resolveSuggestions(latestFullText, resp?.suggestions || [], st.dismissed);
       if (stillValid.length > 0 && resp?.ok) {
         st.status = "ready";
         st.rawSuggestions = resp.suggestions || [];
@@ -522,8 +584,11 @@
     st.status = "ready";
     st.error = "";
     st.lastCheckedText = textToSend;
+    st.lastCheckKey = checkKey;
+    st.lastWindow = win;
     st.truncated = Boolean(win.truncated || resp.truncated);
     st.windowMode = win.mode;
+    st.hasContext = Boolean(win.contextBefore || win.contextAfter);
     st.checkedChars = textToSend.length;
     st.rawSuggestions = Array.isArray(resp.suggestions) ? resp.suggestions : [];
     st.suggestions = Matcher.resolveSuggestionsInWindow(fullText, win, st.rawSuggestions, st.dismissed);
@@ -535,12 +600,47 @@
     renderUI();
   }
 
+  function scheduleSelectionCheck(el, initialSelection) {
+    if (!el || !settings.autoCheck || isSiteDisabled()) return;
+    if (!isEligibleForAutoAttach(el)) return;
+
+    const st = getFieldState(el);
+    if (st.selectionTimer) {
+      clearTimeout(st.selectionTimer);
+      st.selectionTimer = null;
+    }
+
+    const targetStart = initialSelection.selectionStart;
+    const targetEnd = initialSelection.selectionEnd;
+    const targetText = initialSelection.text;
+    const delay = Math.min(Number(settings.debounceMs) || 1500, 900);
+
+    st.selectionTimer = setTimeout(() => {
+      st.selectionTimer = null;
+      if (activeField !== el) return;
+      const currentSel = getActiveSelection(el);
+      if (!currentSel) return;
+      if (
+        currentSel.selectionStart !== targetStart ||
+        currentSel.selectionEnd !== targetEnd ||
+        currentSel.text !== targetText
+      ) {
+        return;
+      }
+      runCheck(el, { force: false, openAfter: false, useSelection: true });
+    }, delay);
+  }
+
   function scheduleAutoCheck(el) {
     if (!el || !settings.autoCheck || isSiteDisabled()) return;
     if (!isEligibleForAutoAttach(el)) return;
 
     const st = getFieldState(el);
     if (st.debounceTimer) clearTimeout(st.debounceTimer);
+    if (st.selectionTimer) {
+      clearTimeout(st.selectionTimer);
+      st.selectionTimer = null;
+    }
 
     const currentText = readFieldText(el);
     if (st.rawSuggestions.length > 0) {
@@ -732,7 +832,20 @@
     let activeSuggestions = st.suggestions;
     if (isCodeMirror6(activeField) && st.rawSuggestions.length > 0) {
       const liveText = readContentEditable(activeField).text;
-      activeSuggestions = Matcher.resolveSuggestions(liveText, st.rawSuggestions, st.dismissed);
+      if (
+        st.lastWindow &&
+        st.lastWindow.mode === "selection" &&
+        liveText.slice(st.lastWindow.offset, st.lastWindow.end) === st.lastWindow.text
+      ) {
+        activeSuggestions = Matcher.resolveSuggestionsInWindow(
+          liveText,
+          st.lastWindow,
+          st.rawSuggestions,
+          st.dismissed
+        );
+      } else {
+        activeSuggestions = Matcher.resolveSuggestions(liveText, st.rawSuggestions, st.dismissed);
+      }
       st.suggestions = activeSuggestions;
     }
 
@@ -1478,6 +1591,22 @@
         return;
       }
       closeHoverCard(true);
+      const activeSel = getActiveSelection(activeField);
+      if (activeSel) {
+        const alreadyCheckedSel =
+          st.status === "ready" &&
+          st.windowMode === "selection" &&
+          st.lastWindow &&
+          st.lastWindow.offset === activeSel.selectionStart &&
+          st.lastCheckedText === activeSel.text;
+        if (alreadyCheckedSel) {
+          popoverOpen = true;
+          renderUI();
+        } else {
+          runCheck(activeField, { force: true, openAfter: true });
+        }
+        return;
+      }
       if (st.status === "ready" && st.lastCheckedText === readFieldText(activeField)) {
         popoverOpen = true;
         renderUI();
@@ -1814,7 +1943,9 @@
 
     const hint = document.createElement("span");
     if (st.windowMode === "selection") {
-      hint.textContent = `Checked selection (${st.checkedChars} chars) · Alt+G`;
+      hint.textContent = st.hasContext
+        ? `Focused on selection (${st.checkedChars} chars + context) · Alt+G`
+        : `Focused on selection (${st.checkedChars} chars) · Alt+G`;
     } else if (st.windowMode === "window" || st.truncated) {
       hint.textContent = `Checked ${Math.round((st.checkedChars || MAX_WINDOW_CHARS) / 1000)}k chars around cursor · Alt+G`;
     } else if (isCodeMirror6(activeField)) {
@@ -1919,12 +2050,41 @@
     (e) => {
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
+      if (e.buttons !== 0) return;
       if (!activeField || popoverOpen || renderedHighlights.length === 0) return;
       if (mouseMoveRaf != null) return;
       mouseMoveRaf = requestAnimationFrame(() => {
         mouseMoveRaf = null;
         handlePointerHover(lastMouseX, lastMouseY, false);
       });
+    },
+    true
+  );
+
+  document.addEventListener(
+    "mouseup",
+    (e) => {
+      if (isSiteDisabled()) return;
+      const path = e.composedPath ? e.composedPath() : [];
+      if (shadowRoot && path.includes(shadowRoot.host)) return;
+      const editable =
+        getEditableRoot(e.target) || (activeField && path.includes(activeField) ? activeField : null);
+      if (!editable || !isEligibleForAutoAttach(editable)) return;
+
+      setTimeout(() => {
+        if (isSiteDisabled() || !document.contains(editable)) return;
+        const st = getFieldState(editable);
+        const sel = getActiveSelection(editable);
+        if (sel) {
+          activeField = editable;
+          closeHoverCard(true);
+          renderUI();
+          scheduleSelectionCheck(editable, sel);
+        } else if (st.selectionTimer) {
+          clearTimeout(st.selectionTimer);
+          st.selectionTimer = null;
+        }
+      }, 0);
     },
     true
   );
@@ -2010,6 +2170,7 @@
       if (activeField && (changes.wordingLevel || changes.customInstructions || changes.model)) {
         const st = getFieldState(activeField);
         st.lastCheckedText = null;
+        st.lastCheckKey = null;
       }
       if (isSiteDisabled()) {
         hideUI();
